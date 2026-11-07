@@ -49,7 +49,9 @@ OP611FL1XX:"shell getprop ro.product.device") echo OP611FL1 ;;
 OP611FL1XX:*) echo "OTHER PHONE TOUCHED: \$*" >> "$D/calls.txt"; exit 1 ;;
 MIA3SERIAL:"shell getprop sys.boot_completed") echo 1 ;;
 MIA3SERIAL:"root  ") echo "restarting adbd as root" ;;
-MIA3SERIAL:"shell cat /sys/kernel/debug/regmap/spmi0-00/registers"*) echo "857: 00" ;;
+MIA3SERIAL:"shell grep -q debugfs"*) echo "/sys/kernel/debug/regmap/spmi0-00/registers:857: 00"; echo "dirs: spmi0-00" ;;
+MIA3SERIAL:"wait-for-device  ") ;;
+MIA3SERIAL:"shell id -u") echo 0 ;;
 MIA3SERIAL:"reboot bootloader ") echo fastboot > "$F.state"; echo 0 > "$F.turn" ;;
 esac
 exit 0

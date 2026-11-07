@@ -148,7 +148,8 @@ fb_recover() {
   # before set_active, so the failing turn of this ABL is not where fb2 expects it: up to 4 tries.
   sa=failed; _t=0
   while [ "$_t" -lt 4 ]; do
-    if timeout 15 fastboot set_active b >/dev/null 2>&1; then sa="ok (try $((_t + 1)))"; break; fi
+    if sa_out=$(timeout 15 fastboot set_active b 2>&1); then sa="ok (try $((_t + 1)))"; break; fi
+    sa="failed ($(printf '%s' "$sa_out" | tr '\n' ' ' | cut -c1-120))"
     fb_present || break; _t=$((_t + 1))
   done
   # reboot; repeat until the phone leaves fastboot
@@ -167,15 +168,19 @@ fb_recover() {
 # ---- Android: the way back to slot b, under the lock ----
 android_recover() {
   ser=$1
-  r=$(timeout 15 adb -s "$ser" root 2>/dev/null | tr -d '\r' | head -c 80); sleep 3
-  v=$(timeout 10 adb -s "$ser" shell 'cat /sys/kernel/debug/regmap/spmi0-00/registers 2>/dev/null | grep "^857:"' 2>/dev/null | tr -d '\r')
-  case "$v" in
-  857:*) log "android: PON 0x857 = ${v#857: } ($( [ "${v#857: }" = 00 ] && echo "the PMIC watchdog count did not survive into Android" || echo "ARMED: the count survived a reset: read docs/laurel_sprout/self-recovery.md, case D"))"; echo "$(date -u +%Y%m%dT%H%M%SZ) $v" >> "$G/pon-857.txt" ;;
-  *) log "android: PON 0x857 not readable (adb root: '${r:-no answer}'; debugfs regmap: '${v:-nothing}')" ;;
+  # root adb (Lineage: Rooted debugging): `adb root` restarts adbd, so wait for the device again; debugfs may need a mount; the SPMI regmap
+  # of the PMIC is the first regmap under spmi*: its registers file lists `857: xx`
+  r=$(timeout 15 adb -s "$ser" root 2>/dev/null | tr -d '\r' | head -c 80); sleep 2; timeout 20 adb -s "$ser" wait-for-device >/dev/null 2>&1 || true
+  u=$(timeout 10 adb -s "$ser" shell id -u 2>/dev/null | tr -d '\r')
+  v=$(timeout 20 adb -s "$ser" shell 'grep -q debugfs /proc/mounts || mount -t debugfs none /sys/kernel/debug 2>/dev/null; for d in /sys/kernel/debug/regmap/spmi*; do grep -H "^857:" "$d/registers" 2>/dev/null && break; done; echo "dirs: $(ls /sys/kernel/debug/regmap/ 2>&1 | tr "\n" " " | cut -c1-200)"' 2>/dev/null | tr -d '\r')
+  val=$(printf '%s\n' "$v" | sed -n 's/^.*registers:857: *//p' | head -n 1)
+  case "$val" in
+  [0-9a-fA-F][0-9a-fA-F]) log "android: PON 0x857 = $val ($( [ "$val" = 00 ] && echo "the PMIC watchdog count did not survive into Android" || echo "ARMED: the count survived a reset: read docs/laurel_sprout/self-recovery.md, case D"))"; echo "$(date -u +%Y%m%dT%H%M%SZ) 857: $val" >> "$G/pon-857.txt" ;;
+  *) log "android: PON 0x857 not readable (adb root: '${r:-no answer}', uid ${u:-?}; $(printf '%s' "$v" | tr '\n' ' ' | cut -c1-240))" ;;
   esac
   k=$(kernel_of "$G/flashed.img.stamp"); [ -n "$k" ] || k=$(kernel_of "$G/last-good.img.stamp")
   log "android: slot a: the way back: ios26-retry.sh FAST_SWITCH=1 (Android opens its data, boot_b + dtbo_b, slot b from fastboot); kernel ${k:-of the main checkout}"
-  if FAST_SWITCH=1 EXTRA_ARGS="$EXTRA" ${k:+KERNEL="$k"} sh "$REPO/scripts/laurel/ios26-retry.sh" rw > "$REPO/logs/phone-guardian-retry.log" 2>&1; then
+  if env FAST_SWITCH=1 EXTRA_ARGS="$EXTRA" ${k:+KERNEL="$k"} sh "$REPO/scripts/laurel/ios26-retry.sh" rw > "$REPO/logs/phone-guardian-retry.log" 2>&1; then
     log "android: ios26-retry.sh done: $(tail -n 1 "$REPO/logs/phone-guardian-retry.log")"
     set_rec boot_start "$(now)"; set_rec boot_good 0; set_rec ssh_seen 0
     return 0
@@ -200,7 +205,7 @@ while :; do
     if [ "$s" = fastboot ] || [ "$s" = android ]; then
       if ! lock_free; then log "boot ended by a job that holds the phone ($(cat "$PL.who" 2>/dev/null)): not a failed boot"; set_rec boot_start ""
       elif [ -n "$(rec boot_start)" ] && [ "$(rec boot_good 0)" = 0 ]; then
-        f=$(( $(rec fails 0) + 1 )); set_rec fails "$f"
+        f=$(( $(rec fails 0) + 1 )); set_rec fails "$f"; set_rec boot_start ""      # counted once: adb can flicker (android, none, android in 5 s)
         log "boot failed: $s after $t s in state $state (SSH seen: $( [ "$(rec ssh_seen 0)" = 1 ] && echo yes || echo no)); fails in a row: $f"
       fi
     fi
