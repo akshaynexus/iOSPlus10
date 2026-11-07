@@ -12,7 +12,8 @@ import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LINE = re.compile(r"LAUREL EMU: sites: (.*?); other (\d+); (\d+) of (\d+) slots")
+LINE = re.compile(r"LAUREL EMU: sites: (.*)")
+TAIL = re.compile(r"; other (\d+); (\d+) of (\d+) slots")
 SITE = re.compile(r"(\w+) (\d+) (\S+) pc 0x([0-9a-f]+) unslid 0x([0-9a-f]+) word 0x([0-9a-f]+)")
 
 
@@ -29,6 +30,9 @@ def images(path):
         return [], []
     order = sorted(range(len(addrs)), key=lambda i: addrs[i])
     return [addrs[i] for i in order], [names[i] for i in order]
+
+
+CACHE_BASE = 0x180000000    # a user pc below this is a root binary, not the cache: its "unslid" value means nothing
 
 
 def image_of(addrs, names, va):
@@ -63,9 +67,10 @@ def main():
                 if not m:
                     continue
                 minutes += 1
-                other += int(m.group(2))
+                t = TAIL.search(m.group(1))
+                other += int(t.group(1)) if t else 0       # a line cut by another line keeps its sites, not its tail
                 for cls, n, comm, pc, unslid, word in SITE.findall(m.group(1)):
-                    key = (comm, int(unslid, 16) or int(pc, 16), cls)
+                    key = (comm, int(unslid, 16) if int(pc, 16) >= CACHE_BASE else int(pc, 16), cls)
                     total[key] += int(n)
                     info[key] = (int(pc, 16), int(unslid, 16), word)
     if minutes == 0:
@@ -75,7 +80,8 @@ def main():
     print("%-9s %-8s %-16s %-14s %-14s %-10s %s" % ("count", "class", "process", "pc", "unslid", "word", "image+offset"))
     for (comm, _, cls), n in total.most_common(top):
         pc, unslid, word = info[(comm, _, cls)]
-        print("%-9d %-8s %-16s 0x%-12x 0x%-12x 0x%-8s %s" % (n, cls, comm, pc, unslid, word, image_of(addrs, names, unslid)))
+        print("%-9d %-8s %-16s 0x%-12x 0x%-12x 0x%-8s %s" % (n, cls, comm, pc, unslid, word,
+                                                           image_of(addrs, names, unslid) if pc >= CACHE_BASE else "root binary"))
     return 0
 
 
